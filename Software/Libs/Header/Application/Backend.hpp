@@ -296,6 +296,7 @@ private:
     void guiHandler(const G2BEvent::SettingsLocal &evt);
     void guiHandler(const G2BEvent::SleepModeSet &evt);
     void guiHandler(const G2BEvent::SleepScheduleCheck &evt);
+    void guiHandler(const G2BEvent::CustomSoundsReload &evt);
 
     void guiHandler(const G2BEvent::UserAppListReq &evt);
     void guiHandler(const G2BEvent::UserAppIdsReq &evt);
@@ -490,8 +491,10 @@ private:
 
     OS::Mutex mCustomSoundsMutex;
     std::atomic<bool> mCustomSoundsDirty {true};
+    bool mNotifBuzzerOwned {false};
 
-    void playCustomSound(uint8_t profile,
+    void reloadCustomSounds();
+    bool playCustomSound(uint8_t profile,
                          const Interface::IBuzzer::Note *fallback,
                          uint8_t fallbackLen);
 

@@ -46,6 +46,7 @@ bool Buzzer::init()
     }
 
     mMutex.init(LOG_MODULE_PRX, true);
+    mPlayMutex.init("BuzzerPlay");
 
     if (mMutex.lock()) {
         mEn1->init(Interface::IGpo::Type::PP, false);
@@ -149,6 +150,7 @@ bool Buzzer::play(const Note melody[], uint8_t len)
         return false;
     }
 
+    OS::MutexCS playLock(mPlayMutex);
     for (uint8_t i = 0; i < len; i++) {
         if (!mQueue.push(melody[i], 100)) {
             LOG_ERROR("Failed to put note in queue\n");

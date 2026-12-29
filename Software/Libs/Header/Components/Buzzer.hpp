@@ -146,6 +146,7 @@ private:
 
     // RTOS components
     OS::Mutex mMutex;
+    OS::Mutex mPlayMutex;
     OS::Queue<Note, 32> mQueue;
     OS::Timer<Buzzer> mTimer;
 

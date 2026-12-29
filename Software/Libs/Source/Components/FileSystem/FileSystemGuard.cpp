@@ -197,7 +197,11 @@ bool FileSystemGuard::copy(const char *oldPath, const char *newPath)
         return false;
     }
 
-    return mRealFs.copy(buffOld, buffNew);
+    bool result = mRealFs.copy(buffOld, buffNew);
+    if (result) {
+        notifyFileAppeared(newPath);
+    }
+    return result;
 }
 
 bool FileSystemGuard::exist(const char *path) const
@@ -275,7 +279,11 @@ bool FileGuard::truncate(size_t offset)
         LOG_ERROR("FileGuard: read-only, cannot truncate '%s'\n", mPath);
         return false;
     }
-    return FS::File::truncate(offset);
+    bool result = FS::File::truncate(offset);
+    if (result) {
+        mWasWritten = true;
+    }
+    return result;
 }
 
 const char* FileGuard::getPath() const

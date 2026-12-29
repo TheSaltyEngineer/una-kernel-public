@@ -82,17 +82,26 @@ struct SoundProfile { uint8_t flags, count; uint16_t reserved; SoundNote notes[k
 struct SoundPack { uint32_t magic; uint16_t version, reserved; uint32_t crc32; SoundProfile profiles[kSoundCount]; };
 static_assert(sizeof(SoundPack) == 796, "SoundPack layout");
 
+bool eqNoCase(const char *a, const char *b)
+{
+    size_t i = 0;
+    for (; a[i] && b[i]; ++i) {
+        char c = (a[i] >= 'A' && a[i] <= 'Z') ? static_cast<char>(a[i] + 32) : a[i];
+        if (c != b[i]) return false;
+    }
+    return a[i] == b[i];
+}
+
 bool isSoundPackPath(const char *path)
 {
-    constexpr char kTarget[] = "../shareddata/sounds.bin";
-    if (path == nullptr) return false;
-    size_t i = 0;
-    for (; path[i] && kTarget[i]; ++i) {
-        char c = (path[i] >= 'A' && path[i] <= 'Z') ? static_cast<char>(path[i] + 32) : path[i];
-        if (c != kTarget[i]) return false;
-    }
-    return path[i] == kTarget[i];
+    return path != nullptr &&
+           (eqNoCase(path, "../shareddata/sounds.bin") ||
+            eqNoCase(path, "2:/apps/shareddata/sounds.bin"));
 }
+
+SoundPack sSoundPack {};
+SoundPack sSoundScratch {};
+bool sSoundLoaded = false;
 
 // Push the user-configured moderate-intensity HR cutoff into the
 // activity-minute tracker's HR path. The zone-1 upper bound
@@ -210,6 +219,7 @@ void Backend::thread()
     // External-accessory config (feature flag + remembered straps) for the
     // Settings -> Sensors screen.
     Settings::Accessories::GetInstance().load();
+    reloadCustomSounds();
     sendAccessoryConfig();
     // Receive live acquisition status from the central link.
     if (Ble::AccessoryCentral *c = Ble::AccessoryCentral::instance()) {
@@ -715,10 +725,63 @@ void Backend::onCustomSoundsFile(const char *path)
 {
     if (isSoundPackPath(path)) {
         mCustomSoundsDirty.store(true);
+        sendEventToBackend(G2BEvent::CustomSoundsReload {});
     }
 }
 
-void Backend::playCustomSound(uint8_t profile,
+void Backend::reloadCustomSounds()
+{
+    if (mMsdOpen.load() || !mCustomSoundsDirty.exchange(false)) {
+        return;
+    }
+
+    auto &fs = FS::FileSystem::GetInstance();
+    auto f = fs.file(kSoundPackPath);
+    if (!f) {
+        mCustomSoundsDirty.store(true);
+        return;
+    }
+    if (!f->open(false, false)) {
+        if (fs.exist(kSoundPackPath)) {
+            mCustomSoundsDirty.store(true);
+        } else {
+            OS::MutexCS cs(mCustomSoundsMutex);
+            sSoundLoaded = false;
+        }
+        return;
+    }
+
+    const size_t sz = f->size();
+    size_t got = 0;
+    const bool readOk = (sz == sizeof(SoundPack)) &&
+        f->read(reinterpret_cast<uint8_t *>(&sSoundScratch), sizeof(sSoundScratch), got);
+    f->close();
+
+    if (sz != sizeof(SoundPack)) {
+        OS::MutexCS cs(mCustomSoundsMutex);
+        sSoundLoaded = false;
+    } else if (!readOk || got != sizeof(sSoundScratch)) {
+        mCustomSoundsDirty.store(true);
+    } else {
+        const bool valid = sSoundScratch.magic == kSoundPackMagic &&
+            sSoundScratch.version == kSoundPackVer &&
+            CRC32::check(reinterpret_cast<const uint8_t *>(sSoundScratch.profiles),
+                         sizeof(sSoundScratch.profiles), sSoundScratch.crc32);
+        OS::MutexCS cs(mCustomSoundsMutex);
+        if (valid) {
+            sSoundPack = sSoundScratch;
+        }
+        sSoundLoaded = valid;
+    }
+}
+
+void Backend::guiHandler(const G2BEvent::CustomSoundsReload &evt)
+{
+    (void)evt;
+    reloadCustomSounds();
+}
+
+bool Backend::playCustomSound(uint8_t profile,
                               const Interface::IBuzzer::Note *fallback,
                               uint8_t fallbackLen)
 {
@@ -729,26 +792,8 @@ void Backend::playCustomSound(uint8_t profile,
 
     {
         OS::MutexCS cs(mCustomSoundsMutex);
-        static SoundPack sPack {};
-        static bool sLoaded = false;
-
-        if (!mMsdOpen.load() && mCustomSoundsDirty.exchange(false)) {
-            sLoaded = false;
-            auto f = FS::FileSystem::GetInstance().file(kSoundPackPath);
-            if (f && f->open(false, false)) {
-                size_t got = 0;
-                const bool ok = (f->size() == sizeof(SoundPack)) &&
-                    f->read(reinterpret_cast<uint8_t *>(&sPack), sizeof(sPack), got) &&
-                    got == sizeof(sPack);
-                f->close();
-                sLoaded = ok && sPack.magic == kSoundPackMagic && sPack.version == kSoundPackVer &&
-                          CRC32::check(reinterpret_cast<const uint8_t *>(sPack.profiles),
-                                       sizeof(sPack.profiles), sPack.crc32);
-            }
-        }
-
-        if (sLoaded && profile < kSoundCount) {
-            const SoundProfile &p = sPack.profiles[profile];
+        if (sSoundLoaded && profile < kSoundCount) {
+            const SoundProfile &p = sSoundPack.profiles[profile];
             if ((p.flags & 1u) != 0) {
                 if ((p.flags & 2u) != 0 || p.count == 0) {
                     muted = true;
@@ -767,13 +812,12 @@ void Backend::playCustomSound(uint8_t profile,
     }
 
     if (muted) {
-        return;
+        return false;
     }
     if (useCustom) {
-        Buzzer::GetInstance().play(notes, count);
-    } else if (fallback != nullptr && fallbackLen > 0) {
-        Buzzer::GetInstance().play(fallback, fallbackLen);
+        return Buzzer::GetInstance().play(notes, count);
     }
+    return (fallback != nullptr && fallbackLen > 0) && Buzzer::GetInstance().play(fallback, fallbackLen);
 }
 
 void Backend::guiHandler(const G2BEvent::BuzzerCtrl &evt)
@@ -783,21 +827,25 @@ void Backend::guiHandler(const G2BEvent::BuzzerCtrl &evt)
     // emits one when it closes -- and dropping it would leave the hardware
     // running. Muting does not itself emit a stop.
     if (evt.num == 0) {
-        Buzzer::GetInstance().stop();
+        if (mNotifBuzzerOwned) {
+            mNotifBuzzerOwned = false;
+            Buzzer::GetInstance().stop();
+        }
         return;
     }
 
     WatchSettingsLocal settings = Settings::LocalManager::GetInstance().getSettings();
 
     if (!settings.alertMutedFlag) { // Alerts from GUI
-        if (evt.profile == G2BEvent::BuzzerProfile::Calls && Buzzer::GetInstance().isPlaying()) {
+        if (evt.profile == G2BEvent::BuzzerProfile::CallsRepeat && Buzzer::GetInstance().isPlaying()) {
             return;
         }
         if (evt.profile != G2BEvent::BuzzerProfile::None) {
-            playCustomSound((evt.profile == G2BEvent::BuzzerProfile::Calls) ? kSoundCalls : kSoundMessages,
-                            evt.notes, evt.num);
+            mNotifBuzzerOwned = playCustomSound(
+                (evt.profile == G2BEvent::BuzzerProfile::Messages) ? kSoundMessages : kSoundCalls,
+                evt.notes, evt.num);
         } else {
-            Buzzer::GetInstance().play(evt.notes, evt.num);
+            mNotifBuzzerOwned = Buzzer::GetInstance().play(evt.notes, evt.num);
         }
     }
 }
@@ -1120,6 +1168,7 @@ void Backend::guiHandler(const G2BEvent::SleepScheduleCheck &evt)
 {
     (void)evt;
     applySleepSchedule();
+    reloadCustomSounds();
 }
 
 void Backend::guiHandler(const G2BEvent::UserAppIdsReq &evt)
@@ -1939,6 +1988,7 @@ void Backend::guiHandler(const G2BEvent::MsdClose &evt)
 
     mMsdOpen = false;
     mCustomSoundsDirty.store(true);
+    reloadCustomSounds();
     sendEventToGui(B2GEvent::MsdState{false});
 
     // The settings were reloaded before this was posted, and the file may have
@@ -2059,6 +2109,7 @@ void Backend::guiHandler(const G2BEvent::PlayError &evt)
     } else {
         Vibro::GetInstance().stop();
         Buzzer::GetInstance().stop();
+        mNotifBuzzerOwned = false;
     }
 }
 
@@ -2899,6 +2950,10 @@ void Backend::onFileWrite(const char *path, uint8_t pct)
         applyActivityHrThreshold();   // HR zones may have changed
         sendEventToGui(B2GEvent::Settings{sm.getSettings()});
         LOG_INFO("Settings updated\n");
+    }
+
+    if (pct == 100) {
+        onCustomSoundsFile(realPath);
     }
 
     if (isBleFirmwareFile(realPath) || isBleAppFile(realPath)) {

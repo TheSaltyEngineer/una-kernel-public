@@ -114,7 +114,7 @@ void PhoneNotificationView::handleTickEvent()
         if (mIncominCallCounter == 0) {
             // Restart notification sound/vibro
             mIncominCallCounter = skIncominCallPeriod;
-            presenter->play(true);
+            presenter->play(true, true);
         }
     } else {
         if (mCounter > 0) {
