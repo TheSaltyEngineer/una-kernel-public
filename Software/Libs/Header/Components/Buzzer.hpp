@@ -146,7 +146,7 @@ private:
 
     // RTOS components
     OS::Mutex mMutex;
-    OS::Queue<Note, Interface::IBuzzer::skMaxNotes> mQueue;
+    OS::Queue<Note, 32> mQueue;
     OS::Timer<Buzzer> mTimer;
 
     /**

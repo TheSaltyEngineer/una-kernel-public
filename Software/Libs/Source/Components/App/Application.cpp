@@ -21,6 +21,7 @@
 #include "Vibro.hpp"
 #include "Components/Settings/SettingsManager.hpp"
 #include "Components/Settings/SettingsLocalManager.hpp"
+#include "Backend.hpp"
 
 #include "PathUtils.hpp"
 
@@ -436,6 +437,8 @@ bool Application::sendToService(SDK::MessageBase* msg)
 
 void Application::onFileAppeared(const char *relativePath)
 {
+    Backend::GetInstance().onCustomSoundsFile(relativePath);
+
     if (!IsTrackedFile(relativePath)) {
         return;
     }
@@ -450,6 +453,8 @@ void Application::onFileAppeared(const char *relativePath)
 
 void Application::onFileDisappeared(const char *relativePath)
 {
+    Backend::GetInstance().onCustomSoundsFile(relativePath);
+
     if (!IsTrackedFile(relativePath)) {
         return;
     }
@@ -1844,6 +1849,12 @@ void AppInstance::appMsgHandler(SDK::MessageBase* msg)
                             static_cast<unsigned long>(count),
                             static_cast<unsigned long>(SDK::Message::RequestBuzzerPlay::skMaxNotes));
                 count = SDK::Message::RequestBuzzerPlay::skMaxNotes;
+            }
+
+            if (count == 0) {
+                buzz.stop();
+                mMessageMgr.signalCompletion(msg, SDK::MessageResult::SUCCESS);
+                break;
             }
 
             Interface::IBuzzer::Note melody[count];

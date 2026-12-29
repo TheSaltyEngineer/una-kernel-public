@@ -101,6 +101,9 @@ public:
     /// The USB drive is open to a computer. Any thread; a snapshot.
     bool isMsdOpen() const { return mMsdOpen; }
 
+    /// Mark cached SharedData/sounds.bin stale if @p path refers to it.
+    void onCustomSoundsFile(const char *path);
+
     /**
      * @brief  Put a firmware update in place for the bootloader, without the
      *         restart that installs it: what the phone app's update command does
@@ -484,6 +487,13 @@ private:
     /// The zone applyTimeZone() last applied. Read and written under
     /// mTimeMutex: a USB unplug applies the reloaded zone from its own thread.
     int16_t mTimeZone = TimeZoneTable::kAuto;
+
+    OS::Mutex mCustomSoundsMutex;
+    std::atomic<bool> mCustomSoundsDirty {true};
+
+    void playCustomSound(uint8_t profile,
+                         const Interface::IBuzzer::Note *fallback,
+                         uint8_t fallbackLen);
 
     /// Set the clock to a UTC time, and redraw the face.
     void setClockUtc(int64_t utc);

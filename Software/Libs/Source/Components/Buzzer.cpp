@@ -145,6 +145,10 @@ bool Buzzer::play(const Note melody[], uint8_t len)
         return true;
     }
 
+    if (melody == nullptr) {
+        return false;
+    }
+
     for (uint8_t i = 0; i < len; i++) {
         if (!mQueue.push(melody[i], 100)) {
             LOG_ERROR("Failed to put note in queue\n");
@@ -157,11 +161,10 @@ bool Buzzer::play(const Note melody[], uint8_t len)
             mIsOn = true;
             Pause();
             LOG_DEBUG("Start\n");
+            nextNote(nullptr);
         }
         mMutex.release();
     }
-
-    nextNote(nullptr);
 
     return true;
 }
@@ -189,21 +192,25 @@ void Buzzer::nextNote(void *arg)
 {
     Note note {};
     if (mMutex.lock()) {
-
-        if (mQueue.size() > 0 && mQueue.pop(note, 1)) {
+        while (mQueue.size() > 0 && mQueue.pop(note, 1)) {
+            if (note.time == 0) {
+                continue;
+            }
             LOG_DEBUG("Note: time %u, level %u, %u Hz\n", note.time, note.level, note.frequency);
             setFrequency(note.frequency);
             setLevel(note.level);
             setPwm(50);
-            mTimer.start(note.time);
-        } else {
-            LOG_DEBUG("End\n");
-            stopPrv();
+            if (!mTimer.start(note.time)) {
+                mQueue.clear();
+                stopPrv();
+            }
+            mMutex.release();
+            return;
         }
-
+        LOG_DEBUG("End\n");
+        stopPrv();
         mMutex.release();
     }
-
 }
 
 void Buzzer::stopPrv()
