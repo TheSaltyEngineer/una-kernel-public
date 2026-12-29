@@ -33,7 +33,7 @@ public:
     virtual void onPhoneNotificationListChanged(const std::vector<std::shared_ptr<PhoneNotification>> &list) override;
     virtual void onPhoneNotificationRemoved(uint32_t uid, bool all) override;
 
-    void play(bool isCall = false, bool isRepeat = false);
+    void play();
 
     void stopPlay();
 

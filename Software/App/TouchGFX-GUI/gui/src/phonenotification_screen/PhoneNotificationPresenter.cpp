@@ -39,9 +39,9 @@ void  PhoneNotificationPresenter::onPhoneNotificationRemoved(uint32_t uid, bool 
     view.removed(uid, all);
 }
 
-void PhoneNotificationPresenter::play(bool isCall, bool isRepeat)
+void PhoneNotificationPresenter::play()
 {
-    model->phoneNotificationPlay(isCall, isRepeat);
+    model->phoneNotificationPlay();
 }
 
 void PhoneNotificationPresenter::stopPlay()

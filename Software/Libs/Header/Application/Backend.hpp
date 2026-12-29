@@ -87,7 +87,8 @@ struct Backend : public IGuiBackend,
                  public Ble::AccessoryCentral::StatusCallback,
                  public Instance::MagCalRunner::Owner,
                  public Compass::Listener,
-                 public SDK::Interface::ISensorDataListener
+                 public SDK::Interface::ISensorDataListener,
+                 public IFileEventListener
 {
 public:
     static Backend& GetInstance()
@@ -101,8 +102,10 @@ public:
     /// The USB drive is open to a computer. Any thread; a snapshot.
     bool isMsdOpen() const { return mMsdOpen; }
 
-    /// Mark cached SharedData/sounds.bin stale if @p path refers to it.
+    /// Mark cached SharedData/sounds.json stale if @p path refers to it.
     void onCustomSoundsFile(const char *path);
+    void onFileAppeared(const char *path) override { onCustomSoundsFile(path); }
+    void onFileDisappeared(const char *path) override { onCustomSoundsFile(path); }
 
     /**
      * @brief  Put a firmware update in place for the bootloader, without the
@@ -491,10 +494,9 @@ private:
 
     OS::Mutex mCustomSoundsMutex;
     std::atomic<bool> mCustomSoundsDirty {true};
-    bool mNotifBuzzerOwned {false};
 
     void reloadCustomSounds();
-    bool playCustomSound(uint8_t profile,
+    void playCustomSound(uint8_t profile,
                          const Interface::IBuzzer::Note *fallback,
                          uint8_t fallbackLen,
                          bool preempt = false);

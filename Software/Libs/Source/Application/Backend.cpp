@@ -27,7 +27,8 @@
 #include "SettingsManager.hpp"
 #include "SettingsLocalManager.hpp"
 #include "SettingsDebugManager.hpp"
-#include "Crc/Crc32.hpp"
+#include "SDK/JSON/JsonStreamReader.hpp"
+#include "PathUtils.hpp"
 #include "Pmic.hpp"
 #include "SettingsAccessories.hpp"
 #include "SDK/Messages/AccessoryMessages.hpp"
@@ -71,36 +72,22 @@ namespace {
 // FLASH_DISK_USR in the disk layer.
 constexpr uint8_t kUserVolume = 2;
 
-constexpr const char *kSoundPackPath = "2:/Apps/SharedData/sounds.bin";
-constexpr uint32_t kSoundPackMagic = 0x53414E55u; // "UNAS" little-endian
-constexpr uint16_t kSoundPackVer   = 1;
-constexpr uint8_t  kSoundMaxNotes  = 32;
-enum : uint8_t { kSoundButtons = 0, kSoundAlerts, kSoundMessages, kSoundCalls, kSoundCount };
+constexpr const char *kSoundPackPath = "2:/Apps/SharedData/sounds.json";
+constexpr uint8_t  kSoundMaxNotes = 32;
+constexpr size_t   kSoundMaxBytes = 4096;
+enum : uint8_t { kSoundButtons = 0, kSoundAlerts, kSoundNotifications, kSoundCount };
+constexpr const char *kSoundKeys[kSoundCount] = { "buttons", "alerts", "notifications" };
 
-struct SoundNote { uint16_t timeMs, freqHz; uint8_t level, reserved; };
-struct SoundProfile { uint8_t flags, count; uint16_t reserved; SoundNote notes[kSoundMaxNotes]; };
-struct SoundPack { uint32_t magic; uint16_t version, reserved; uint32_t crc32; SoundProfile profiles[kSoundCount]; };
-static_assert(sizeof(SoundPack) == 796, "SoundPack layout");
+struct SoundProfile {
+    bool active = false;
+    bool enabled = true;
+    uint8_t count = 0;
+    Interface::IBuzzer::Note notes[kSoundMaxNotes] {};
+};
 
-bool eqNoCase(const char *a, const char *b)
-{
-    size_t i = 0;
-    for (; a[i] && b[i]; ++i) {
-        char c = (a[i] >= 'A' && a[i] <= 'Z') ? static_cast<char>(a[i] + 32) : a[i];
-        if (c != b[i]) return false;
-    }
-    return a[i] == b[i];
-}
-
-bool isSoundPackPath(const char *path)
-{
-    return path != nullptr &&
-           (eqNoCase(path, "../shareddata/sounds.bin") ||
-            eqNoCase(path, "2:/apps/shareddata/sounds.bin"));
-}
-
-SoundPack sSoundPack {};
-SoundPack sSoundScratch {};
+SoundProfile sSoundProfiles[kSoundCount] {};
+SoundProfile sSoundScratch[kSoundCount] {};
+char sSoundJsonBuf[kSoundMaxBytes] {};
 bool sSoundLoaded = false;
 
 // Push the user-configured moderate-intensity HR cutoff into the
@@ -155,6 +142,7 @@ Backend::Backend()
     , mSettings(Settings::AppSorting::GetInstance().getSettings())
     , mWristWake(SDK::Sensor::Type::WRIST_MOTION, this)
 {
+    mBleFileSystem.setFileEventListener(this);
 }
 
 void Backend::thread()
@@ -420,6 +408,7 @@ void Backend::thread()
         if (receiveBackendEvent(data)) {
             evtHandler(data);
         }
+        reloadCustomSounds();
 
     }
 }
@@ -723,7 +712,24 @@ void Backend::guiHandler(const G2BEvent::BacklightCtrl &evt)
 
 void Backend::onCustomSoundsFile(const char *path)
 {
-    if (isSoundPackPath(path)) {
+    if (path == nullptr) {
+        return;
+    }
+    char norm[40];
+    size_t n = 0;
+    for (const char *s = path; *s != '\0'; ++s) {
+        if (*s == '/' && n > 0 && norm[n - 1] == '/') {
+            continue;
+        }
+        if (n >= sizeof(norm) - 1) {
+            return;
+        }
+        norm[n++] = *s;
+    }
+    norm[n] = '\0';
+    const char *p = (norm[0] == '/') ? (norm + 1) : norm;
+    if (strEqualCI(norm, "../SharedData/sounds.json") ||
+        strEqualCI(p, "Apps/SharedData/sounds.json")) {
         mCustomSoundsDirty.store(true);
         sendEventToBackend(G2BEvent::CustomSoundsReload {});
     }
@@ -735,44 +741,62 @@ void Backend::reloadCustomSounds()
         return;
     }
 
-    auto &fs = FS::FileSystem::GetInstance();
-    auto f = fs.file(kSoundPackPath);
-    if (!f) {
-        mCustomSoundsDirty.store(true);
-        return;
-    }
-    if (!f->open(false, false)) {
-        if (fs.exist(kSoundPackPath)) {
-            mCustomSoundsDirty.store(true);
-        } else {
-            OS::MutexCS cs(mCustomSoundsMutex);
-            sSoundLoaded = false;
+    bool valid = false;
+    auto f = FS::FileSystem::GetInstance().file(kSoundPackPath);
+    if (f && f->open(false, false)) {
+        const size_t sz = f->size();
+        size_t got = 0;
+        const bool readOk = sz > 0 && sz <= sizeof(sSoundJsonBuf) &&
+                            f->read(sSoundJsonBuf, sz, got) && got == sz;
+        f->close();
+
+        SDK::JsonStreamReader r(sSoundJsonBuf, got);
+        if (readOk && r.validate()) {
+            for (uint8_t i = 0; i < kSoundCount; ++i) {
+                SoundProfile &dst = sSoundScratch[i];
+                dst = {};
+                const char *raw = nullptr;
+                size_t rawLen = 0;
+                if (!r.get(kSoundKeys[i], raw, rawLen) || raw == nullptr || rawLen == 0 || raw[0] != '{') {
+                    continue;
+                }
+                dst.active = true;
+                char q[40];
+                std::snprintf(q, sizeof(q), "%s.en", kSoundKeys[i]);
+                r.get(q, dst.enabled);
+
+                size_t nCount = 0;
+                std::snprintf(q, sizeof(q), "%s.notes", kSoundKeys[i]);
+                if (r.getArrayLength(q, nCount)) {
+                    const uint8_t lim = static_cast<uint8_t>(std::min<size_t>(nCount, kSoundMaxNotes));
+                    for (uint8_t n = 0; n < lim; ++n) {
+                        uint16_t t = 0, freq = 0;
+                        uint8_t lvl = 0;
+                        std::snprintf(q, sizeof(q), "%s.notes[%u].t", kSoundKeys[i], n);
+                        if (!r.get(q, t)) {
+                            continue;
+                        }
+                        std::snprintf(q, sizeof(q), "%s.notes[%u].l", kSoundKeys[i], n);
+                        r.get(q, lvl);
+                        std::snprintf(q, sizeof(q), "%s.notes[%u].f", kSoundKeys[i], n);
+                        r.get(q, freq);
+                        lvl = std::min<uint8_t>(lvl, 3);
+                        dst.notes[dst.count].time = std::clamp<uint16_t>(t, 20, 2000);
+                        dst.notes[dst.count].level = lvl;
+                        dst.notes[dst.count].frequency = (lvl == 0) ? 0u : freq;
+                        ++dst.count;
+                    }
+                }
+            }
+            valid = true;
         }
-        return;
     }
 
-    const size_t sz = f->size();
-    size_t got = 0;
-    const bool readOk = (sz == sizeof(SoundPack)) &&
-        f->read(reinterpret_cast<uint8_t *>(&sSoundScratch), sizeof(sSoundScratch), got);
-    f->close();
-
-    if (sz != sizeof(SoundPack)) {
-        OS::MutexCS cs(mCustomSoundsMutex);
-        sSoundLoaded = false;
-    } else if (!readOk || got != sizeof(sSoundScratch)) {
-        mCustomSoundsDirty.store(true);
-    } else {
-        const bool valid = sSoundScratch.magic == kSoundPackMagic &&
-            sSoundScratch.version == kSoundPackVer &&
-            CRC32::check(reinterpret_cast<const uint8_t *>(sSoundScratch.profiles),
-                         sizeof(sSoundScratch.profiles), sSoundScratch.crc32);
-        OS::MutexCS cs(mCustomSoundsMutex);
-        if (valid) {
-            sSoundPack = sSoundScratch;
-        }
-        sSoundLoaded = valid;
+    OS::MutexCS cs(mCustomSoundsMutex);
+    if (valid) {
+        std::memcpy(sSoundProfiles, sSoundScratch, sizeof(sSoundProfiles));
     }
+    sSoundLoaded = valid;
 }
 
 void Backend::guiHandler(const G2BEvent::CustomSoundsReload &evt)
@@ -781,7 +805,7 @@ void Backend::guiHandler(const G2BEvent::CustomSoundsReload &evt)
     reloadCustomSounds();
 }
 
-bool Backend::playCustomSound(uint8_t profile,
+void Backend::playCustomSound(uint8_t profile,
                               const Interface::IBuzzer::Note *fallback,
                               uint8_t fallbackLen,
                               bool preempt)
@@ -793,35 +817,26 @@ bool Backend::playCustomSound(uint8_t profile,
 
     {
         OS::MutexCS cs(mCustomSoundsMutex);
-        if (sSoundLoaded && profile < kSoundCount) {
-            const SoundProfile &p = sSoundPack.profiles[profile];
-            if ((p.flags & 1u) != 0) {
-                if ((p.flags & 2u) != 0 || p.count == 0) {
-                    muted = true;
-                } else {
-                    useCustom = true;
-                    count = std::min<uint8_t>(p.count, kSoundMaxNotes);
-                    for (uint8_t i = 0; i < count; ++i) {
-                        const uint8_t lvl = std::min<uint8_t>(p.notes[i].level, 3);
-                        notes[i].time = std::clamp<uint16_t>(p.notes[i].timeMs, 20, 2000);
-                        notes[i].level = lvl;
-                        notes[i].frequency = (lvl == 0) ? 0u : p.notes[i].freqHz;
-                    }
-                }
+        if (sSoundLoaded && profile < kSoundCount && sSoundProfiles[profile].active) {
+            const SoundProfile &p = sSoundProfiles[profile];
+            if (!p.enabled || p.count == 0) {
+                muted = true;
+            } else {
+                useCustom = true;
+                count = p.count;
+                std::memcpy(notes, p.notes, count * sizeof(notes[0]));
             }
         }
     }
 
     if (muted) {
-        return false;
-    }
-    if (preempt) {
-        Buzzer::GetInstance().stop();
+        return;
     }
     if (useCustom) {
-        return Buzzer::GetInstance().play(notes, count);
+        Buzzer::GetInstance().play(notes, count, preempt);
+    } else if (fallback != nullptr && fallbackLen > 0) {
+        Buzzer::GetInstance().play(fallback, fallbackLen, preempt);
     }
-    return (fallback != nullptr && fallbackLen > 0) && Buzzer::GetInstance().play(fallback, fallbackLen);
 }
 
 void Backend::guiHandler(const G2BEvent::BuzzerCtrl &evt)
@@ -831,30 +846,14 @@ void Backend::guiHandler(const G2BEvent::BuzzerCtrl &evt)
     // emits one when it closes -- and dropping it would leave the hardware
     // running. Muting does not itself emit a stop.
     if (evt.num == 0) {
-        if (mNotifBuzzerOwned) {
-            mNotifBuzzerOwned = false;
-            Buzzer::GetInstance().stop();
-        }
+        Buzzer::GetInstance().stop();
         return;
     }
 
     WatchSettingsLocal settings = Settings::LocalManager::GetInstance().getSettings();
 
     if (!settings.alertMutedFlag) { // Alerts from GUI
-        if (evt.profile == G2BEvent::BuzzerProfile::CallsRepeat && Buzzer::GetInstance().isPlaying()) {
-            return;
-        }
-        if (mNotifBuzzerOwned) {
-            Buzzer::GetInstance().stop();
-            mNotifBuzzerOwned = false;
-        }
-        if (evt.profile != G2BEvent::BuzzerProfile::None) {
-            mNotifBuzzerOwned = playCustomSound(
-                (evt.profile == G2BEvent::BuzzerProfile::Messages) ? kSoundMessages : kSoundCalls,
-                evt.notes, evt.num, evt.profile == G2BEvent::BuzzerProfile::Calls);
-        } else {
-            mNotifBuzzerOwned = Buzzer::GetInstance().play(evt.notes, evt.num);
-        }
+        playCustomSound(kSoundNotifications, evt.notes, evt.num, true);
     }
 }
 
@@ -1176,7 +1175,6 @@ void Backend::guiHandler(const G2BEvent::SleepScheduleCheck &evt)
 {
     (void)evt;
     applySleepSchedule();
-    reloadCustomSounds();
 }
 
 void Backend::guiHandler(const G2BEvent::UserAppIdsReq &evt)
@@ -2113,11 +2111,10 @@ void Backend::guiHandler(const G2BEvent::PlayError &evt)
         bnotes[4] = { 100, 3 };
         bnotes[5] = { 100, 1 };
         bnotes[6] = { 100, 3 };
-        playCustomSound(kSoundAlerts, bnotes, 7);
+        playCustomSound(kSoundAlerts, bnotes, 7, true);
     } else {
         Vibro::GetInstance().stop();
         Buzzer::GetInstance().stop();
-        mNotifBuzzerOwned = false;
     }
 }
 
@@ -2958,10 +2955,6 @@ void Backend::onFileWrite(const char *path, uint8_t pct)
         applyActivityHrThreshold();   // HR zones may have changed
         sendEventToGui(B2GEvent::Settings{sm.getSettings()});
         LOG_INFO("Settings updated\n");
-    }
-
-    if (pct == 100) {
-        onCustomSoundsFile(realPath);
     }
 
     if (isBleFirmwareFile(realPath) || isBleAppFile(realPath)) {

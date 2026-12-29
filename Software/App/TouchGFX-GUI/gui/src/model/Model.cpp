@@ -701,7 +701,7 @@ void Model::bleStopFCC()
 
 
 // BLE Phone notification
-void Model::phoneNotificationPlay(bool isCall, bool isRepeat)
+void Model::phoneNotificationPlay()
 {
     // Muted means no alerting of any kind, lighting the screen included: a
     // notification must not glow in a cinema or a dark bedroom. Only the
@@ -730,9 +730,6 @@ void Model::phoneNotificationPlay(bool isCall, bool isRepeat)
         bdata.notes[5] = { 100, 1 };
         bdata.notes[6] = { 100, 3 };
         bdata.num = 7;
-        bdata.profile = !isCall ? G2BEvent::BuzzerProfile::Messages
-                      : (isRepeat ? G2BEvent::BuzzerProfile::CallsRepeat
-                                  : G2BEvent::BuzzerProfile::Calls);
 
         mBackend.sendEventToBackend(bdata);
         mNotificationBuzzerStarted = true;

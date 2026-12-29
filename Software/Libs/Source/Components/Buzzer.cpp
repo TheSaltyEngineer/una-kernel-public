@@ -46,7 +46,6 @@ bool Buzzer::init()
     }
 
     mMutex.init(LOG_MODULE_PRX, true);
-    mPlayMutex.init("BuzzerPlay");
 
     if (mMutex.lock()) {
         mEn1->init(Interface::IGpo::Type::PP, false);
@@ -57,7 +56,7 @@ bool Buzzer::init()
         mPwm->setFrequency(skDefaultFrequencyHz);
 
         mQueue.init(LOG_MODULE_PRX);
-        mTimer.init(LOG_MODULE_PRX, this, &Buzzer::nextNote);
+        mTimer.init(LOG_MODULE_PRX, this, &Buzzer::nextNote, false, this);
 
         mIsInit = true;
 
@@ -136,6 +135,11 @@ bool Buzzer::play(Note note)
 
 bool Buzzer::play(const Note melody[], uint8_t len)
 {
+    return play(melody, len, false);
+}
+
+bool Buzzer::play(const Note melody[], uint8_t len, bool replace)
+{
     if (!mIsEnabled) {
         return false;
     }
@@ -146,29 +150,36 @@ bool Buzzer::play(const Note melody[], uint8_t len)
         return true;
     }
 
-    if (melody == nullptr) {
+    if (melody == nullptr || len > mQueue.capacity()) {
         return false;
     }
 
-    OS::MutexCS playLock(mPlayMutex);
-    for (uint8_t i = 0; i < len; i++) {
-        if (!mQueue.push(melody[i], 100)) {
-            LOG_ERROR("Failed to put note in queue\n");
-            return false;
-        }
-    }
-
+    bool ok = false;
     if (mMutex.lock()) {
-        if (mIsOn == false) {
-            mIsOn = true;
-            Pause();
-            LOG_DEBUG("Start\n");
-            nextNote(nullptr);
+        if (replace) {
+            stop();
+        }
+        if ((mQueue.capacity() - mQueue.size()) >= len) {
+            for (uint8_t i = 0; i < len; i++) {
+                mQueue.push(melody[i], 0);
+            }
+            if (mIsOn == false) {
+                mIsOn = true;
+                mStartFailed = false;
+                Pause();
+                LOG_DEBUG("Start\n");
+                nextNote(nullptr);
+                ok = !mStartFailed;
+            } else {
+                ok = true;
+            }
+        } else {
+            LOG_ERROR("Not enough space in buzzer queue\n");
         }
         mMutex.release();
     }
 
-    return true;
+    return ok;
 }
 
 bool Buzzer::isPlaying()
@@ -194,6 +205,11 @@ void Buzzer::nextNote(void *arg)
 {
     Note note {};
     if (mMutex.lock()) {
+        if (arg != nullptr &&
+            (!mIsOn || static_cast<int32_t>(osKernelGetTickCount() - mNoteEndTick) < 0)) {
+            mMutex.release();
+            return;
+        }
         while (mQueue.size() > 0 && mQueue.pop(note, 1)) {
             if (note.time == 0) {
                 continue;
@@ -202,7 +218,9 @@ void Buzzer::nextNote(void *arg)
             setFrequency(note.frequency);
             setLevel(note.level);
             setPwm(50);
+            mNoteEndTick = osKernelGetTickCount() + pdMS_TO_TICKS(note.time);
             if (!mTimer.start(note.time)) {
+                mStartFailed = true;
                 mQueue.clear();
                 stopPrv();
             }

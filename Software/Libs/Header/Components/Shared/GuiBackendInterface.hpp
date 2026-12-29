@@ -64,17 +64,9 @@ struct BacklightCtrl {
     uint32_t timeOn;
 };
 
-enum class BuzzerProfile : uint8_t {
-    None = 0,
-    Messages,
-    Calls,
-    CallsRepeat,
-};
-
 struct BuzzerCtrl {
     Interface::IBuzzer::Note notes[Interface::IBuzzer::skMaxNotes];
     uint8_t num;
-    BuzzerProfile profile = BuzzerProfile::None;
 };
 
 struct VibroCtrl {

@@ -1865,9 +1865,9 @@ void AppInstance::appMsgHandler(SDK::MessageBase* msg)
                 // default: the kernel zeroes every message it allocates.
                 melody[i].frequency = buzzMsg->notes[i].frequency;
             }
-            buzz.play(melody, count);
+            const bool ok = buzz.play(melody, count);
 
-            mMessageMgr.signalCompletion(msg, SDK::MessageResult::SUCCESS);
+            mMessageMgr.signalCompletion(msg, ok ? SDK::MessageResult::SUCCESS : SDK::MessageResult::FAIL);
         } break;
 
         case SDK::MessageType::REQUEST_VIBRO_PLAY: {
