@@ -783,7 +783,8 @@ void Backend::guiHandler(const G2BEvent::CustomSoundsReload &evt)
 
 bool Backend::playCustomSound(uint8_t profile,
                               const Interface::IBuzzer::Note *fallback,
-                              uint8_t fallbackLen)
+                              uint8_t fallbackLen,
+                              bool preempt)
 {
     bool muted = false;
     bool useCustom = false;
@@ -814,6 +815,9 @@ bool Backend::playCustomSound(uint8_t profile,
     if (muted) {
         return false;
     }
+    if (preempt) {
+        Buzzer::GetInstance().stop();
+    }
     if (useCustom) {
         return Buzzer::GetInstance().play(notes, count);
     }
@@ -840,10 +844,14 @@ void Backend::guiHandler(const G2BEvent::BuzzerCtrl &evt)
         if (evt.profile == G2BEvent::BuzzerProfile::CallsRepeat && Buzzer::GetInstance().isPlaying()) {
             return;
         }
+        if (mNotifBuzzerOwned) {
+            Buzzer::GetInstance().stop();
+            mNotifBuzzerOwned = false;
+        }
         if (evt.profile != G2BEvent::BuzzerProfile::None) {
             mNotifBuzzerOwned = playCustomSound(
                 (evt.profile == G2BEvent::BuzzerProfile::Messages) ? kSoundMessages : kSoundCalls,
-                evt.notes, evt.num);
+                evt.notes, evt.num, evt.profile == G2BEvent::BuzzerProfile::Calls);
         } else {
             mNotifBuzzerOwned = Buzzer::GetInstance().play(evt.notes, evt.num);
         }

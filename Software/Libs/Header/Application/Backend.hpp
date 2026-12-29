@@ -496,7 +496,8 @@ private:
     void reloadCustomSounds();
     bool playCustomSound(uint8_t profile,
                          const Interface::IBuzzer::Note *fallback,
-                         uint8_t fallbackLen);
+                         uint8_t fallbackLen,
+                         bool preempt = false);
 
     /// Set the clock to a UTC time, and redraw the face.
     void setClockUtc(int64_t utc);
